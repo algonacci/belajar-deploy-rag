@@ -7,41 +7,82 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
-  <header class="site-header">
-    <h1>RAG Dokumen</h1>
-    <p class="lede">Upload dokumen, lalu tanya isinya. Jawaban hanya diambil dari dokumen yang sudah di-index.</p>
-  </header>
+  <div class="page">
+    <header class="site-header">
+      <h1>RAG Dokumen</h1>
+      <p class="lede">Tanya isi dokumenmu. Jawaban hanya diambil dari file yang sudah di-index.</p>
+    </header>
 
-  <main class="layout">
-    <section class="panel ask" aria-labelledby="ask-title">
-      <h2 id="ask-title">Tanya</h2>
-      <form method="post" action="{{ url_for('ask') }}" class="js-busy">
-        <label for="question">Pertanyaan</label>
-        <textarea id="question" name="question" rows="3" required
-                  placeholder="Contoh: Apa saja sertifikasi yang dimiliki?">{{ question or '' }}</textarea>
-        <button type="submit" data-busy-label="Mencari jawaban...">Tanyakan ke dokumen</button>
-      </form>
+    <main>
+      <section class="docs" aria-labelledby="docs-title">
+        <div class="section-head">
+          <h2 id="docs-title">Dokumen</h2>
+          {% if documents %}<span class="count">{{ documents|length }} file</span>{% endif %}
+        </div>
 
-      {% if error %}
-        <p class="notice notice-error" role="alert">{{ error }}</p>
-      {% endif %}
+        {% with messages = get_flashed_messages(with_categories=true) %}
+          {% for category, message in messages %}
+            <p class="notice notice-{{ category }}" role="{{ 'alert' if category == 'error' else 'status' }}">{{ message }}</p>
+          {% endfor %}
+        {% endwith %}
+
+        {% if documents %}
+          <ul class="doc-list">
+            {% for doc in documents %}
+              <li>
+                <span class="doc-ext">{{ doc.filename.rsplit('.', 1)[-1]|upper }}</span>
+                <span class="doc-name">{{ doc.filename }}</span>
+                <span class="doc-meta">{{ doc.chunks }} chunk</span>
+              </li>
+            {% endfor %}
+          </ul>
+        {% else %}
+          <p class="empty">Belum ada dokumen. Upload satu file dulu supaya bisa mulai bertanya.</p>
+        {% endif %}
+
+        <form method="post" action="{{ url_for('upload') }}" enctype="multipart/form-data" class="upload js-busy">
+          <label for="document" class="upload-label">Tambah file <span>PDF, TXT, atau MD, maks {{ max_upload_mb }} MB</span></label>
+          <div class="upload-row">
+            <input id="document" name="document" type="file" accept=".pdf,.txt,.md" required>
+            <button type="submit" class="btn btn-secondary" data-busy-label="Meng-index...">Upload dan index</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="ask" aria-labelledby="ask-title">
+        <h2 id="ask-title">Tanya</h2>
+        <form method="post" action="{{ url_for('ask') }}#jawaban" class="ask-form js-busy">
+          <label for="question" class="visually-hidden">Pertanyaan</label>
+          <textarea id="question" name="question" rows="3" required
+                    placeholder="Contoh: Apa saja fitur yang dipakai model ini?">{{ question or '' }}</textarea>
+          <div class="ask-actions">
+            <span class="hint">Ctrl + Enter untuk kirim</span>
+            <button type="submit" class="btn" data-busy-label="Mencari jawaban...">Tanyakan ke dokumen</button>
+          </div>
+        </form>
+
+        {% if error %}
+          <p class="notice notice-error" role="alert">{{ error }}</p>
+        {% endif %}
+      </section>
 
       {% if result %}
-        <article class="answer" aria-labelledby="answer-title">
-          <h3 id="answer-title">Jawaban</h3>
-          <div class="answer-text">{{ result.answer }}</div>
+        <section class="answer" id="jawaban" aria-labelledby="answer-title" tabindex="-1">
+          <h2 id="answer-title">Jawaban</h2>
+          <div id="answer-content" class="prose">{{ result.answer }}</div>
+          <script type="application/json" id="answer-markdown">{{ result.answer|tojson }}</script>
 
           {% if result.sources %}
-            <h3>Sumber</h3>
+            <h3 class="sources-title">Sumber</h3>
             <ol class="sources">
               {% for source in result.sources %}
                 <li>
                   <div class="source-head">
                     <span class="source-name">{{ source.filename }}</span>
-                    <span class="source-score">{{ '%.3f' % source.score }}</span>
+                    <span class="source-score" title="Cosine similarity">{{ '%.3f' % source.score }}</span>
                   </div>
                   <div class="score-bar" aria-hidden="true">
-                    <span style="width: {{ (source.score if source.score > 0 else 0) * 100 }}%"></span>
+                    <span style="width: {{ ((source.score if source.score > 0 else 0) * 100)|round(1) }}%"></span>
                   </div>
                   <details>
                     <summary>Lihat potongan #{{ source.id }}</summary>
@@ -51,43 +92,14 @@
               {% endfor %}
             </ol>
           {% endif %}
-        </article>
+        </section>
       {% endif %}
-    </section>
+    </main>
 
-    <section class="panel docs" aria-labelledby="docs-title">
-      <h2 id="docs-title">Dokumen</h2>
-
-      {% with messages = get_flashed_messages(with_categories=true) %}
-        {% for category, message in messages %}
-          <p class="notice notice-{{ category }}" role="{{ 'alert' if category == 'error' else 'status' }}">{{ message }}</p>
-        {% endfor %}
-      {% endwith %}
-
-      <form method="post" action="{{ url_for('upload') }}" enctype="multipart/form-data" class="js-busy">
-        <label for="document">File PDF, TXT, atau MD (maks {{ max_upload_mb }} MB)</label>
-        <input id="document" name="document" type="file" accept=".pdf,.txt,.md" required>
-        <button type="submit" data-busy-label="Meng-index...">Upload dan index</button>
-      </form>
-
-      {% if documents %}
-        <ul class="doc-list">
-          {% for doc in documents %}
-            <li>
-              <span class="doc-name">{{ doc.filename }}</span>
-              <span class="doc-meta">{{ doc.chunks }} chunk</span>
-            </li>
-          {% endfor %}
-        </ul>
-      {% else %}
-        <p class="empty">Belum ada dokumen. Upload satu file untuk mulai bertanya.</p>
-      {% endif %}
-    </section>
-  </main>
-
-  <footer class="site-footer">
-    <p>Embedding {{ embedding_model }}, jawaban {{ llm_model }}, penyimpanan SQLite.</p>
-  </footer>
+    <footer class="site-footer">
+      <p>Embedding {{ embedding_model }} · jawaban {{ llm_model }} · SQLite</p>
+    </footer>
+  </div>
 
   <script>
     document.querySelectorAll("form.js-busy").forEach(function (form) {
@@ -98,6 +110,27 @@
         form.setAttribute("aria-busy", "true");
       });
     });
+
+    var question = document.getElementById("question");
+    question.addEventListener("keydown", function (event) {
+      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        question.form.requestSubmit();
+      }
+    });
   </script>
+
+  {% if result %}
+  <script type="module">
+    import { marked } from "https://cdn.jsdelivr.net/npm/marked/lib/marked.esm.js";
+    import DOMPurify from "https://cdn.jsdelivr.net/npm/dompurify/dist/purify.es.mjs";
+
+    const source = document.getElementById("answer-markdown");
+    const target = document.getElementById("answer-content");
+    // The answer can echo uploaded document text, so sanitize before inserting HTML.
+    target.innerHTML = DOMPurify.sanitize(marked.parse(JSON.parse(source.textContent)));
+    target.classList.add("is-rendered");
+  </script>
+  {% endif %}
 </body>
 </html>
