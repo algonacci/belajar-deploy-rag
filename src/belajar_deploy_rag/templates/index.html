@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RAG Dokumen</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <div class="page">
+    <header class="site-header">
+      <h1>RAG Dokumen</h1>
+      <p class="lede">Ngobrol dengan isi dokumenmu. Jawaban hanya diambil dari file yang sudah di-index.</p>
+    </header>
+
+    <main>
+      <section class="docs" aria-labelledby="docs-title">
+        <div class="section-head">
+          <h2 id="docs-title">Dokumen</h2>
+          {% if documents %}<span class="count">{{ documents|length }} file</span>{% endif %}
+        </div>
+
+        {% with messages = get_flashed_messages(with_categories=true) %}
+          {% for category, message in messages %}
+            <p class="notice notice-{{ category }}" role="{{ 'alert' if category == 'error' else 'status' }}">{{ message }}</p>
+          {% endfor %}
+        {% endwith %}
+
+        {% if documents %}
+          <ul class="doc-list">
+            {% for doc in documents %}
+              <li>
+                <span class="doc-ext">{{ doc.filename.rsplit('.', 1)[-1]|upper }}</span>
+                <span class="doc-name">{{ doc.filename }}</span>
+                <span class="doc-meta">{{ doc.chunks }} chunk</span>
+              </li>
+            {% endfor %}
+          </ul>
+        {% else %}
+          <p class="empty">Belum ada dokumen. Upload satu file dulu supaya bisa mulai bertanya.</p>
+        {% endif %}
+
+        <form method="post" action="{{ url_for('upload') }}" enctype="multipart/form-data" class="upload js-busy">
+          <label for="document" class="upload-label">Tambah file <span>PDF, TXT, atau MD, maks {{ max_upload_mb }} MB</span></label>
+          <div class="upload-row">
+            <input id="document" name="document" type="file" accept=".pdf,.txt,.md" required>
+            <button type="submit" class="btn btn-secondary" data-busy-label="Meng-index...">Upload dan index</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="chat" aria-labelledby="chat-title">
+        <div class="chat-head">
+          <h2 id="chat-title">Chat</h2>
+          <button type="button" id="chat-reset" class="btn-ghost" hidden>Chat baru</button>
+        </div>
+
+        <div id="chat-log" class="chat-log" role="log" aria-live="polite" aria-relevant="additions">
+          <p id="chat-empty" class="chat-empty">
+            Tanya apa saja tentang isi dokumen. Pertanyaan susulan juga bisa, {{ max_history }} pesan terakhir ikut dikirim sebagai konteks.
+          </p>
+        </div>
+
+        <form id="chat-form" class="composer">
+          <label for="message" class="visually-hidden">Pesan</label>
+          <textarea id="message" name="message" rows="2" maxlength="{{ max_message_chars }}" required
+                    placeholder="Contoh: Apa saja fitur yang dipakai model ini?"></textarea>
+          <div class="composer-actions">
+            <span class="hint">Enter untuk kirim, Shift + Enter untuk baris baru</span>
+            <button type="submit" class="btn" id="chat-send">Kirim</button>
+          </div>
+        </form>
+        <noscript><p class="notice notice-error">Chat butuh JavaScript yang aktif.</p></noscript>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <p>Embedding {{ embedding_model }} · jawaban {{ llm_model }} · SQLite</p>
+    </footer>
+  </div>
+
+  <script>
+    document.querySelectorAll("form.js-busy").forEach(function (form) {
+      form.addEventListener("submit", function () {
+        var button = form.querySelector("button[type=submit]");
+        button.disabled = true;
+        button.textContent = button.dataset.busyLabel;
+        form.setAttribute("aria-busy", "true");
+      });
+    });
+  </script>
+
+  <script type="module">
+    const STORE_KEY = "rag-chat";
+    const HISTORY_LIMIT = {{ max_history }};
+    const CHAT_URL = "{{ url_for('chat') }}";
+
+    const log = document.getElementById("chat-log");
+    const empty = document.getElementById("chat-empty");
+    const form = document.getElementById("chat-form");
+    const input = document.getElementById("message");
+    const send = document.getElementById("chat-send");
+    const reset = document.getElementById("chat-reset");
+
+    let renderMarkdown = null;
+    let messages = load();
+
+    function load() {
+      try {
+        const saved = JSON.parse(sessionStorage.getItem(STORE_KEY));
+        return Array.isArray(saved) ? saved : [];
+      } catch {
+        return [];
+      }
+    }
+
+    function save() {
+      sessionStorage.setItem(STORE_KEY, JSON.stringify(messages));
+    }
+
+    function addBubble(role, extraClass = "") {
+      const row = document.createElement("div");
+      row.className = `msg msg-${role} ${extraClass}`.trim();
+      const bubble = document.createElement("div");
+      bubble.className = "bubble";
+      row.append(bubble);
+      log.append(row);
+      return row;
+    }
+
+    function fillAnswer(bubble, text) {
+      bubble.classList.add("prose");
+      if (renderMarkdown) {
+        // Answers can echo uploaded document text, so sanitize before inserting HTML.
+        bubble.innerHTML = renderMarkdown(text);
+        bubble.classList.add("is-rendered");
+      } else {
+        bubble.textContent = text;
+      }
+    }
+
+    function addSources(row, sources) {
+      if (!sources || !sources.length) return;
+      const details = document.createElement("details");
+      details.className = "msg-sources";
+      const summary = document.createElement("summary");
+      summary.textContent = `Sumber (${sources.length})`;
+      const list = document.createElement("ol");
+      for (const source of sources) {
+        const item = document.createElement("li");
+        const head = document.createElement("div");
+        head.className = "source-head";
+        const name = document.createElement("span");
+        name.className = "source-name";
+        name.textContent = source.filename;
+        const score = document.createElement("span");
+        score.className = "source-score";
+        score.textContent = source.score.toFixed(3);
+        head.append(name, score);
+        const bar = document.createElement("div");
+        bar.className = "score-bar";
+        bar.setAttribute("aria-hidden", "true");
+        const fill = document.createElement("span");
+        fill.style.width = `${Math.max(0, source.score) * 100}%`;
+        bar.append(fill);
+        const chunk = document.createElement("p");
+        chunk.className = "chunk";
+        chunk.textContent = source.content;
+        item.append(head, bar, chunk);
+        list.append(item);
+      }
+      details.append(summary, list);
+      row.append(details);
+    }
+
+    function renderMessage(message) {
+      const row = addBubble(message.role);
+      const bubble = row.querySelector(".bubble");
+      if (message.role === "user") {
+        bubble.textContent = message.content;
+      } else {
+        fillAnswer(bubble, message.content);
+        addSources(row, message.sources);
+      }
+      return row;
+    }
+
+    function syncChrome() {
+      empty.hidden = messages.length > 0;
+      reset.hidden = messages.length === 0;
+    }
+
+    function renderAll() {
+      log.querySelectorAll(".msg").forEach((node) => node.remove());
+      messages.forEach(renderMessage);
+      syncChrome();
+    }
+
+    function setBusy(busy) {
+      send.disabled = busy;
+      send.textContent = busy ? "Menunggu..." : "Kirim";
+      form.setAttribute("aria-busy", String(busy));
+    }
+
+    async function sendMessage(text) {
+      const history = messages
+        .slice(-HISTORY_LIMIT)
+        .map(({ role, content }) => ({ role, content }));
+
+      const userMessage = { role: "user", content: text };
+      messages.push(userMessage);
+      save();
+      renderMessage(userMessage);
+      syncChrome();
+      input.value = "";
+      setBusy(true);
+
+      const typing = addBubble("assistant", "is-typing");
+      typing.querySelector(".bubble").innerHTML =
+        '<span class="dots" role="status" aria-label="Sedang menyusun jawaban"><i></i><i></i><i></i></span>';
+      typing.scrollIntoView({ block: "nearest", behavior: "smooth" });
+
+      try {
+        const response = await fetch(CHAT_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: text, history }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || `Server error ${response.status}.`);
+
+        typing.remove();
+        const answer = { role: "assistant", content: data.answer, sources: data.sources };
+        messages.push(answer);
+        save();
+        renderMessage(answer).scrollIntoView({ block: "start", behavior: "smooth" });
+      } catch (error) {
+        typing.remove();
+        const row = addBubble("assistant", "is-error");
+        row.querySelector(".bubble").textContent =
+          error instanceof TypeError ? "Tidak bisa terhubung ke server. Coba lagi." : error.message;
+        row.setAttribute("role", "alert");
+      } finally {
+        setBusy(false);
+        input.focus();
+      }
+    }
+
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const text = input.value.trim();
+      if (text && !send.disabled) sendMessage(text);
+    });
+
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        form.requestSubmit();
+      }
+    });
+
+    reset.addEventListener("click", () => {
+      messages = [];
+      save();
+      renderAll();
+      input.focus();
+    });
+
+    renderAll();
+
+    Promise.all([
+      import("https://cdn.jsdelivr.net/npm/marked/lib/marked.esm.js"),
+      import("https://cdn.jsdelivr.net/npm/dompurify/dist/purify.es.mjs"),
+    ])
+      .then(([{ marked }, { default: DOMPurify }]) => {
+        renderMarkdown = (text) => DOMPurify.sanitize(marked.parse(text));
+        renderAll();
+      })
+      .catch(() => {});
+  </script>
+</body>
+</html>

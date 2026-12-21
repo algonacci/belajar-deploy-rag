@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+      - run: uv run pytest -q
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: belajar-deploy-rag:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test the container
+        run: |
+          docker run -d --name rag -p 8000:8000 \
+            -e LLM_API_KEY=dummy -e LLM_MODEL_NAME=dummy -e EMBEDDING_MODEL_NAME=dummy \
+            belajar-deploy-rag:ci
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8000/ > /dev/null && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8000/ | grep -q "RAG Dokumen"
+          curl -fsS http://127.0.0.1:8000/static/style.css > /dev/null
+          test "$(docker exec rag id -u)" = "1000"
+          docker exec rag test ! -e /app/.env
+
+      - name: Container logs
+        if: always()
+        run: docker logs rag || true

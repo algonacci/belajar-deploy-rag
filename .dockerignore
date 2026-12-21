@@ -1,0 +1,16 @@
+.env
+.env.*
+!.env.example
+.git
+.github
+.venv
+.pytest_cache
+.claude
+**/__pycache__
+**/*.pyc
+data
+tests
+specification
+intro_rag.ipynb
+Dockerfile
+.dockerignore
