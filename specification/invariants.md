@@ -1,0 +1,11 @@
+# Invariants
+
+| ID | Aturan | Cek |
+|---|---|---|
+| RAG-001 | Dokumen dengan sha256 teks yang sama hanya di-index sekali. | unit (SQLite tmp) |
+| RAG-002 | Ingest bersifat atomik: kalau embedding gagal, tidak ada baris `documents` atau `chunks` yang tertinggal. | unit (embedding di-stub agar gagal) |
+| RAG-003 | Setiap chunk yang tersimpan punya embedding berdimensi 1536 dan bebas NaN; skor NaN tidak pernah tampil atau ikut di top-k. | unit (vektor nol / NaN) |
+| RAG-004 | Hasil retrieval terurut menurun berdasarkan skor, berisi paling banyak top_k item, dan skor tiap item sesuai dengan chunk-nya (bukan tertukar). | unit (vektor buatan) |
+| RAG-005 | Tanpa dokumen ter-index atau dengan pertanyaan kosong, LLM tidak dipanggil. | unit (client di-stub) |
+| RAG-006 | Hanya ekstensi pdf, txt, dan md yang diterima; nama file disanitasi sebelum disimpan. | unit |
+| RAG-007 | API key hanya dibaca dari environment, tidak pernah ada di repo, template, atau log. | review + grep di CI |

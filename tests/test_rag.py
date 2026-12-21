@@ -1,0 +1,221 @@
+import io
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from belajar_deploy_rag import helpers
+from belajar_deploy_rag.app import create_app
+
+DIM = helpers.EMBEDDING_DIM
+
+
+def unit(*values):
+    vector = np.zeros(DIM, dtype=np.float32)
+    vector[: len(values)] = values
+    return vector
+
+
+class FakeClient:
+    def __init__(self, vector_for=None, fail_embeddings=False):
+        self.vector_for = vector_for or (lambda text: unit(1.0, len(text) % 7 + 1))
+        self.fail_embeddings = fail_embeddings
+        self.embedding_calls = 0
+        self.llm_calls = 0
+        self.embeddings = SimpleNamespace(create=self._embed)
+        self.responses = SimpleNamespace(create=self._respond)
+
+    def _embed(self, model, input):
+        self.embedding_calls += 1
+        if self.fail_embeddings:
+            raise helpers.IngestError("embedding down")
+        return SimpleNamespace(
+            data=[SimpleNamespace(embedding=self.vector_for(t).tolist()) for t in input]
+        )
+
+    def _respond(self, model, instructions, input):
+        self.llm_calls += 1
+        return SimpleNamespace(output_text="jawaban")
+
+
+@pytest.fixture
+def conn(tmp_path):
+    db = helpers.connect(tmp_path / "rag.db")
+    yield db
+    db.close()
+
+
+def write(tmp_path, name, text):
+    path = tmp_path / name
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def counts(conn):
+    docs = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+    return docs, helpers.count_chunks(conn)
+
+
+def insert_chunk(conn, content, vector):
+    doc_id = conn.execute(
+        "INSERT INTO documents (filename, file_hash) VALUES (?, ?)", (content, content)
+    ).lastrowid
+    conn.execute(
+        "INSERT INTO chunks (document_id, chunk_index, content, embedding) VALUES (?, 0, ?, ?)",
+        (doc_id, content, np.asarray(vector, dtype=np.float32).tobytes()),
+    )
+    conn.commit()
+
+
+def test_rag001_same_text_indexed_once(conn, tmp_path):
+    client = FakeClient()
+    first = helpers.ingest_document(conn, client, write(tmp_path, "a.txt", "isi sama"), "a.txt")
+    second = helpers.ingest_document(conn, client, write(tmp_path, "b.md", "isi sama"), "b.md")
+
+    assert first["status"] == "indexed"
+    assert second["status"] == "duplicate"
+    assert counts(conn) == (1, 1)
+
+
+def test_rag002_failed_embedding_leaves_no_rows(conn, tmp_path):
+    text = " ".join(f"kata{i}" for i in range(2500))
+    with pytest.raises(helpers.IngestError):
+        helpers.ingest_document(
+            conn, FakeClient(fail_embeddings=True), write(tmp_path, "a.txt", text), "a.txt"
+        )
+    assert counts(conn) == (0, 0)
+
+
+def test_rag002_failure_in_later_batch_leaves_no_rows(conn, tmp_path, monkeypatch):
+    monkeypatch.setattr(helpers, "EMBED_BATCH_SIZE", 1)
+    client = FakeClient()
+    original = client._embed
+
+    def fail_second(model, input):
+        if client.embedding_calls == 1:
+            client.fail_embeddings = True
+        return original(model, input)
+
+    client.embeddings = SimpleNamespace(create=fail_second)
+    text = " ".join(f"kata{i}" for i in range(1500))
+    with pytest.raises(helpers.IngestError):
+        helpers.ingest_document(conn, client, write(tmp_path, "a.txt", text), "a.txt")
+    assert counts(conn) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    "bad_vector",
+    [np.zeros(DIM, dtype=np.float32), unit(np.nan, 1.0), np.ones(DIM - 1, dtype=np.float32)],
+    ids=["zero", "nan", "wrong-dim"],
+)
+def test_rag003_invalid_embedding_is_rejected(conn, tmp_path, bad_vector):
+    client = FakeClient(vector_for=lambda _t: bad_vector)
+    with pytest.raises(helpers.IngestError):
+        helpers.ingest_document(conn, client, write(tmp_path, "a.txt", "teks"), "a.txt")
+    assert counts(conn) == (0, 0)
+
+
+def test_rag003_nan_rows_from_old_db_never_ranked(conn):
+    insert_chunk(conn, "rusak", np.zeros(DIM))
+    insert_chunk(conn, "bagus", unit(1.0))
+    results = helpers.retrieve(conn, FakeClient(vector_for=lambda _t: unit(1.0)), "q")
+
+    assert [r["content"] for r in results] == ["bagus"]
+    assert all(np.isfinite(r["score"]) for r in results)
+
+
+def test_rag004_sorted_desc_capped_and_scores_match_chunks(conn):
+    vectors = {
+        "searah": unit(1.0, 0.0),
+        "miring": unit(1.0, 1.0),
+        "tegak": unit(0.0, 1.0),
+        "lawan": unit(-1.0, 0.0),
+    }
+    for content, vector in vectors.items():
+        insert_chunk(conn, content, vector)
+
+    query = unit(1.0, 0.0)
+    results = helpers.retrieve(conn, FakeClient(vector_for=lambda _t: query), "q", top_k=3)
+
+    assert [r["content"] for r in results] == ["searah", "miring", "tegak"]
+    for r in results:
+        v = vectors[r["content"]]
+        expected = float(v @ query / (np.linalg.norm(v) * np.linalg.norm(query)))
+        assert r["score"] == pytest.approx(expected, abs=1e-6)
+
+
+def test_rag005_no_documents_calls_no_api(conn):
+    client = FakeClient()
+    result = helpers.ask_rag(conn, client, "apa isinya?")
+
+    assert result == {"answer": "Belum ada dokumen yang di-index.", "sources": []}
+    assert client.embedding_calls == 0 and client.llm_calls == 0
+
+
+@pytest.mark.parametrize("question", ["", "   \n", None])
+def test_rag005_blank_question_calls_no_api(conn, question):
+    insert_chunk(conn, "isi", unit(1.0))
+    client = FakeClient()
+    with pytest.raises(ValueError):
+        helpers.ask_rag(conn, client, question)
+    assert client.embedding_calls == 0 and client.llm_calls == 0
+
+
+@pytest.fixture
+def web(tmp_path):
+    client = FakeClient()
+    app = create_app(
+        {"TESTING": True, "DB_PATH": str(tmp_path / "web.db"), "OPENAI_CLIENT": client}
+    )
+    return app.test_client(), client, tmp_path / "web.db"
+
+
+def upload(http, name, data=b"isi dokumen"):
+    return http.post(
+        "/upload",
+        data={"document": (io.BytesIO(data), name)},
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+
+
+def test_rag006_unsupported_extension_stores_nothing(web):
+    http, client, db_path = web
+    response = upload(http, "cv.docx")
+
+    assert "tidak didukung" in response.get_data(as_text=True)
+    assert client.embedding_calls == 0
+    db = helpers.connect(db_path)
+    assert counts(db) == (0, 0)
+    db.close()
+
+
+def test_rag006_filename_is_sanitized(web):
+    http, _client, db_path = web
+    upload(http, "../../rahasia.txt")
+
+    db = helpers.connect(db_path)
+    assert db.execute("SELECT filename FROM documents").fetchall() == [("rahasia.txt",)]
+    db.close()
+
+
+def test_upload_over_limit_is_rejected(tmp_path):
+    client = FakeClient()
+    app = create_app(
+        {
+            "TESTING": True,
+            "DB_PATH": str(tmp_path / "web.db"),
+            "OPENAI_CLIENT": client,
+            "MAX_CONTENT_LENGTH": 1024,
+        }
+    )
+    response = upload(app.test_client(), "besar.txt", b"x" * 4096)
+
+    assert "terlalu besar" in response.get_data(as_text=True)
+    assert client.embedding_calls == 0
+
+
+def test_rag007_missing_api_key_fails_at_startup(monkeypatch, tmp_path):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="OPENAI_API_KEY"):
+        create_app({"DB_PATH": str(tmp_path / "x.db")})

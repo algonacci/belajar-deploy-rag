@@ -1,0 +1,107 @@
+import os
+import secrets
+import tempfile
+from pathlib import Path
+
+from flask import Flask, flash, g, redirect, render_template, request, url_for
+from openai import OpenAIError
+from werkzeug.exceptions import RequestEntityTooLarge
+from werkzeug.utils import secure_filename
+
+from . import helpers
+
+MAX_UPLOAD_MB = 10
+
+
+def create_app(test_config=None):
+    app = Flask(__name__)
+    app.config.from_mapping(
+        SECRET_KEY=os.environ.get("FLASK_SECRET_KEY") or secrets.token_hex(32),
+        MAX_CONTENT_LENGTH=MAX_UPLOAD_MB * 1024 * 1024,
+        DB_PATH=os.environ.get("DB_PATH") or str(Path("data") / "rag.db"),
+        OPENAI_CLIENT=None,
+    )
+    if test_config:
+        app.config.update(test_config)
+
+    client = app.config["OPENAI_CLIENT"] or helpers.make_client()
+
+    def get_db():
+        if "db" not in g:
+            g.db = helpers.connect(app.config["DB_PATH"])
+        return g.db
+
+    @app.teardown_appcontext
+    def close_db(_exc):
+        db = g.pop("db", None)
+        if db is not None:
+            db.close()
+
+    def render_index(**context):
+        return render_template(
+            "index.html",
+            documents=helpers.list_documents(get_db()),
+            max_upload_mb=MAX_UPLOAD_MB,
+            **context,
+        )
+
+    @app.get("/")
+    def index():
+        return render_index()
+
+    @app.post("/upload")
+    def upload():
+        file = request.files.get("document")
+        if file is None or not file.filename:
+            flash("Pilih file dulu sebelum upload.", "error")
+            return redirect(url_for("index"))
+
+        extension = helpers.file_extension(file.filename)
+        if not helpers.allowed_file(file.filename):
+            flash("Format tidak didukung. Pakai PDF, TXT, atau MD.", "error")
+            return redirect(url_for("index"))
+
+        filename = secure_filename(file.filename)
+        if helpers.file_extension(filename) != extension:
+            filename = f"dokumen.{extension}"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / filename
+            file.save(path)
+            try:
+                result = helpers.ingest_document(get_db(), client, path, filename)
+            except helpers.IngestError as exc:
+                flash(str(exc), "error")
+                return redirect(url_for("index"))
+            except OpenAIError as exc:
+                app.logger.warning("Embedding gagal: %s", type(exc).__name__)
+                flash("Gagal membuat embedding. Cek API key dan koneksi, lalu coba lagi.", "error")
+                return redirect(url_for("index"))
+
+        if result["status"] == "duplicate":
+            flash(f"{filename} sudah pernah di-index.", "info")
+        else:
+            flash(f"Berhasil di-index: {filename} ({result['chunks']} chunk).", "success")
+        return redirect(url_for("index"))
+
+    @app.post("/ask")
+    def ask():
+        question = request.form.get("question", "")
+        try:
+            result = helpers.ask_rag(get_db(), client, question)
+        except ValueError as exc:
+            return render_index(question=question, error=str(exc)), 400
+        except OpenAIError as exc:
+            app.logger.warning("Panggilan OpenAI gagal: %s", type(exc).__name__)
+            return render_index(
+                question=question,
+                error="Gagal menghubungi model. Cek API key dan koneksi, lalu coba lagi.",
+            ), 502
+        return render_index(question=question, result=result)
+
+    @app.errorhandler(RequestEntityTooLarge)
+    def too_large(_exc):
+        flash(f"File terlalu besar. Maksimal {MAX_UPLOAD_MB} MB.", "error")
+        return redirect(url_for("index"))
+
+    return app

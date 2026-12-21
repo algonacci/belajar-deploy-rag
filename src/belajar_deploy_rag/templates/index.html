@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RAG Dokumen</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header class="site-header">
+    <h1>RAG Dokumen</h1>
+    <p class="lede">Upload dokumen, lalu tanya isinya. Jawaban hanya diambil dari dokumen yang sudah di-index.</p>
+  </header>
+
+  <main class="layout">
+    <section class="panel ask" aria-labelledby="ask-title">
+      <h2 id="ask-title">Tanya</h2>
+      <form method="post" action="{{ url_for('ask') }}" class="js-busy">
+        <label for="question">Pertanyaan</label>
+        <textarea id="question" name="question" rows="3" required
+                  placeholder="Contoh: Apa saja sertifikasi yang dimiliki?">{{ question or '' }}</textarea>
+        <button type="submit" data-busy-label="Mencari jawaban...">Tanyakan ke dokumen</button>
+      </form>
+
+      {% if error %}
+        <p class="notice notice-error" role="alert">{{ error }}</p>
+      {% endif %}
+
+      {% if result %}
+        <article class="answer" aria-labelledby="answer-title">
+          <h3 id="answer-title">Jawaban</h3>
+          <div class="answer-text">{{ result.answer }}</div>
+
+          {% if result.sources %}
+            <h3>Sumber</h3>
+            <ol class="sources">
+              {% for source in result.sources %}
+                <li>
+                  <div class="source-head">
+                    <span class="source-name">{{ source.filename }}</span>
+                    <span class="source-score">{{ '%.3f' % source.score }}</span>
+                  </div>
+                  <div class="score-bar" aria-hidden="true">
+                    <span style="width: {{ (source.score if source.score > 0 else 0) * 100 }}%"></span>
+                  </div>
+                  <details>
+                    <summary>Lihat potongan #{{ source.id }}</summary>
+                    <p class="chunk">{{ source.content }}</p>
+                  </details>
+                </li>
+              {% endfor %}
+            </ol>
+          {% endif %}
+        </article>
+      {% endif %}
+    </section>
+
+    <section class="panel docs" aria-labelledby="docs-title">
+      <h2 id="docs-title">Dokumen</h2>
+
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% for category, message in messages %}
+          <p class="notice notice-{{ category }}" role="{{ 'alert' if category == 'error' else 'status' }}">{{ message }}</p>
+        {% endfor %}
+      {% endwith %}
+
+      <form method="post" action="{{ url_for('upload') }}" enctype="multipart/form-data" class="js-busy">
+        <label for="document">File PDF, TXT, atau MD (maks {{ max_upload_mb }} MB)</label>
+        <input id="document" name="document" type="file" accept=".pdf,.txt,.md" required>
+        <button type="submit" data-busy-label="Meng-index...">Upload dan index</button>
+      </form>
+
+      {% if documents %}
+        <ul class="doc-list">
+          {% for doc in documents %}
+            <li>
+              <span class="doc-name">{{ doc.filename }}</span>
+              <span class="doc-meta">{{ doc.chunks }} chunk</span>
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="empty">Belum ada dokumen. Upload satu file untuk mulai bertanya.</p>
+      {% endif %}
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <p>Embedding text-embedding-3-small, jawaban gpt-4.1-mini, penyimpanan SQLite.</p>
+  </footer>
+
+  <script>
+    document.querySelectorAll("form.js-busy").forEach(function (form) {
+      form.addEventListener("submit", function () {
+        var button = form.querySelector("button[type=submit]");
+        button.disabled = true;
+        button.textContent = button.dataset.busyLabel;
+        form.setAttribute("aria-busy", "true");
+      });
+    });
+  </script>
+</body>
+</html>
