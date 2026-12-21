@@ -66,8 +66,12 @@ Jinja.
 RAG-001 s/d RAG-010 di `invariants.md`.
 
 ## Keputusan
-- Deploy: lokal dulu (`flask run` / `uv run belajar-deploy-rag`). Target deploy
-  diputuskan belakangan; Dockerfile dan gunicorn di luar scope pekerjaan ini.
+- Deploy: image Docker (multi-stage, uv, `python:3.15-slim`, user non-root,
+  gunicorn 1 worker 8 thread, port dari `PORT`, default 8000). `.env` tidak
+  masuk image; dikirim saat `docker run`. SQLite di volume `/app/data`. Ollama
+  tetap di host, diakses lewat `host.docker.internal`. CI (GitHub Actions)
+  menjalankan pytest dan build + smoke test image; image belum di-push ke
+  registry mana pun.
 - Jawaban: API OpenAI-compatible (Chat Completions) lewat `LLM_API_KEY`,
   `LLM_BASE_URL` (opsional), dan `LLM_MODEL_NAME` (wajib, saat ini
   `orvix/deepseek-v4.1-flash`). Gateway Orvix tidak punya Responses API dan
@@ -86,4 +90,4 @@ RAG-001 s/d RAG-010 di `invariants.md`.
 - Output `intro_rag.ipynb` dikosongkan (kodenya tetap) karena repo publik.
 
 ## Keputusan terbuka
-- Target deploy (VPS + Docker atau PaaS).
+- Host tujuan deploy dan registry image.
