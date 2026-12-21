@@ -12,6 +12,9 @@ DEFAULT_EMBEDDING_BASE_URL = "http://localhost:11434/v1"
 EMBED_BATCH_SIZE = 16
 DEFAULT_MIN_SCORE = 0.45
 NO_INFO_ANSWER = "Saya tidak memiliki informasi tentang itu."
+MAX_HISTORY_MESSAGES = 10
+MAX_MESSAGE_CHARS = 4000
+RETRIEVAL_USER_TURNS = 3
 # Qwen3-Embedding expects an instruction on queries only; documents are embedded as-is.
 QUERY_INSTRUCTION = (
     "Instruct: Given a question, retrieve passages from the documents "
@@ -37,11 +40,17 @@ CREATE TABLE IF NOT EXISTS chunks (
 """
 
 SYSTEM_INSTRUCTIONS = (
-    "Kamu adalah AI assistant yang menjawab berdasarkan dokumen yang diberikan."
+    "Kamu adalah AI assistant yang menjawab berdasarkan dokumen yang diberikan. "
+    "Riwayat percakapan boleh dipakai untuk memahami pertanyaan susulan, "
+    "tapi fakta hanya boleh diambil dari CONTEXT di pesan terakhir."
 )
 
 
 class IngestError(ValueError):
+    pass
+
+
+class ChatError(ValueError):
     pass
 
 
@@ -265,16 +274,41 @@ QUESTION:
 """
 
 
-def ask_rag(conn, providers, question, top_k=5, min_score=DEFAULT_MIN_SCORE):
-    question = (question or "").strip()
+def normalize_history(history):
+    if history is None:
+        return []
+    if not isinstance(history, list):
+        raise ChatError("Riwayat chat harus berupa list.")
+
+    messages = []
+    for item in history[-MAX_HISTORY_MESSAGES:]:
+        if not isinstance(item, dict) or item.get("role") not in ("user", "assistant"):
+            raise ChatError("Riwayat chat hanya boleh berisi pesan user atau assistant.")
+        content = item.get("content")
+        if not isinstance(content, str) or len(content) > MAX_MESSAGE_CHARS:
+            raise ChatError(f"Isi pesan di riwayat harus teks maksimal {MAX_MESSAGE_CHARS} karakter.")
+        messages.append({"role": item["role"], "content": content})
+    return messages
+
+
+def retrieval_text(history, question):
+    previous = [m["content"] for m in history if m["role"] == "user"]
+    return "\n".join(previous[-(RETRIEVAL_USER_TURNS - 1):] + [question])
+
+
+def chat_rag(conn, providers, question, history=None, top_k=5, min_score=DEFAULT_MIN_SCORE):
+    question = question.strip() if isinstance(question, str) else ""
     if not question:
-        raise ValueError("Pertanyaan tidak boleh kosong.")
+        raise ChatError("Pertanyaan tidak boleh kosong.")
+    if len(question) > MAX_MESSAGE_CHARS:
+        raise ChatError(f"Pertanyaan maksimal {MAX_MESSAGE_CHARS} karakter.")
+    history = normalize_history(history)
 
     if count_chunks(conn) == 0:
         return {"answer": "Belum ada dokumen yang di-index.", "sources": []}
 
     docs = [
-        doc for doc in retrieve(conn, providers, question, top_k=top_k)
+        doc for doc in retrieve(conn, providers, retrieval_text(history, question), top_k=top_k)
         if doc["score"] >= min_score
     ]
     if not docs:
@@ -285,6 +319,7 @@ def ask_rag(conn, providers, question, top_k=5, min_score=DEFAULT_MIN_SCORE):
         model=providers.llm_model,
         messages=[
             {"role": "system", "content": SYSTEM_INSTRUCTIONS},
+            *history,
             {"role": "user", "content": build_prompt(question, docs)},
         ],
     )

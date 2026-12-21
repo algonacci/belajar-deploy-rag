@@ -10,19 +10,34 @@ deploy, jadi app-nya dibuat sederhana dan mudah dibaca.
 - Login, akun, atau multi-user: semua dokumen dipakai bersama.
 - Hapus atau edit dokumen lewat UI.
 - Vector DB eksternal (pgvector, Chroma, dan sejenisnya): tetap SQLite + numpy.
-- Streaming jawaban, riwayat chat yang disimpan, dan chat multi-turn.
+- Streaming jawaban (token per token).
+- Riwayat chat di server atau yang bertahan setelah tab ditutup; beberapa
+  percakapan sekaligus.
+- LLM menulis ulang pertanyaan susulan (query rewriting).
 - Format selain PDF, TXT, dan MD.
 - Frontend framework (React dan sejenisnya), build step CSS/JS.
 - Antrian atau background worker: ingest berjalan sinkron di request.
 
 ## Aktor dan alur
-1. User membuka `/`: form upload, daftar dokumen ter-index, dan form tanya.
+1. User membuka `/`: daftar dokumen + form upload, lalu area chat.
 2. User mengunggah file, lalu server memuat, memotong (1000 kata, overlap 200),
    membuat embedding lewat Ollama lokal, dan menyimpannya ke SQLite. Hasilnya tampil sebagai pesan
    berhasil, dokumen sudah ada, atau error.
-3. User mengirim pertanyaan, lalu server mengambil top-5 chunk dengan cosine
-   similarity, memanggil LLM, dan merender jawaban beserta daftar sumber
-   (nama file + skor).
+3. User mengetik pesan di chat. Browser mengirim pesan baru + riwayat ke
+   `POST /chat` (JSON) tanpa reload halaman. Server:
+   - retrieve top-5 chunk memakai gabungan 3 pertanyaan user terakhir
+     (termasuk yang baru), lalu buang chunk di bawah `RAG_MIN_SCORE`;
+   - kalau tidak ada chunk tersisa: balas "Saya tidak memiliki informasi
+     tentang itu." tanpa memanggil LLM;
+   - kalau ada: kirim ke LLM system prompt + context chunk, 10 pesan riwayat
+     terakhir (user dan jawaban AI), lalu pesan baru.
+4. Jawaban tampil sebagai bubble AI (markdown dirender, disanitasi). Di bawah
+   tiap bubble ada lipatan "Sumber (n)": nama file, skor, potongan teks.
+5. Riwayat disimpan di `sessionStorage` browser: bertahan saat reload atau
+   setelah upload, hilang saat tab ditutup. Tombol "Chat baru" mengosongkan
+   riwayat. Server tidak menyimpan riwayat.
+6. Selama menunggu jawaban: bubble "sedang mengetik" dan tombol kirim nonaktif.
+   Kalau gagal: bubble error dengan pesan jelas, pesan user tetap ada.
 
 Semua fungsi RAG ada di `helpers.py`. `app.py` hanya berisi route dan render
 Jinja.
@@ -38,12 +53,17 @@ Jinja.
 | Tanya saat belum ada dokumen | "Belum ada dokumen yang di-index.", LLM tidak dipanggil |
 | Tanya hal di luar dokumen ("ayam KFC") | "Saya tidak memiliki informasi tentang itu.", tanpa sumber, LLM tidak dipanggil |
 | Tanya "Apa skill cloud Eric?" | Jawaban berbahasa Indonesia + sumber dengan skor 0..1, diurutkan menurun |
-| Pertanyaan kosong | Pesan validasi, tidak ada panggilan API |
+| Susulan "yang fungsi ginjal apa aja?" setelah tanya daftar fitur | Retrieve dari gabungan pertanyaan, jawaban nyambung ke jawaban sebelumnya |
+| Susulan "terus ayam KFC?" setelah percakapan soal fitur | Kalau skor gabungan lolos ambang, LLM dipanggil dan diminta menjawab persis kalimat "tidak memiliki informasi" |
+| Reload halaman di tengah chat | Bubble lama tetap tampil |
+| Klik "Chat baru" | Bubble hilang, pesan berikutnya dikirim tanpa riwayat |
+| Riwayat lebih dari 10 pesan | Hanya 10 terakhir yang dikirim ke LLM |
+| Pesan kosong | Pesan validasi, tidak ada panggilan API |
 | `LLM_API_KEY`, `LLM_MODEL_NAME`, atau `EMBEDDING_MODEL_NAME` tidak di-set | App gagal start dengan pesan jelas |
 | Model embedding diganti setelah ada dokumen ter-index | Upload dan tanya ditolak dengan pesan "dimensi embedding" |
 
 ## Aturan
-RAG-001 s/d RAG-008 di `invariants.md`.
+RAG-001 s/d RAG-010 di `invariants.md`.
 
 ## Keputusan
 - Deploy: lokal dulu (`flask run` / `uv run belajar-deploy-rag`). Target deploy
@@ -60,6 +80,8 @@ RAG-001 s/d RAG-008 di `invariants.md`.
   (`Instruct: ... Query:`). Dikalibrasi 21 Des 2026 di 2 dokumen: query relevan
   0.505-0.726, query acak 0.297-0.404. Perlu dikalibrasi ulang kalau model
   embedding diganti.
+- Chat: riwayat dari browser, maks 10 pesan ke LLM, retrieval dari 3 pertanyaan
+  user terakhir. Halaman butuh JavaScript (form `/ask` lama dihapus).
 - Batas upload: 10 MB; lebih dari itu ditolak dengan pesan error.
 - Output `intro_rag.ipynb` dikosongkan (kodenya tetap) karena repo publik.
 

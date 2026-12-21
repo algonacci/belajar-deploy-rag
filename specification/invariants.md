@@ -10,3 +10,5 @@
 | RAG-006 | Hanya ekstensi pdf, txt, dan md yang diterima; nama file disanitasi sebelum disimpan. | unit |
 | RAG-007 | API key hanya dibaca dari environment, tidak pernah ada di repo, template, atau log. | review + grep di CI |
 | RAG-008 | Kalau tidak ada chunk dengan skor >= `RAG_MIN_SCORE` (default 0.45), jawabannya persis "Saya tidak memiliki informasi tentang itu." tanpa sumber dan tanpa memanggil LLM; chunk di bawah ambang tidak masuk prompt maupun daftar sumber. | unit (client di-stub) |
+| RAG-009 | LLM menerima paling banyak 10 pesan riwayat terakhir, hanya ber-role `user` atau `assistant` dan berurutan sama seperti di browser; role lain dari klien ditolak, tiap pesan maks 4000 karakter. | unit (client di-stub) |
+| RAG-010 | Teks retrieval adalah gabungan maks 3 pesan `user` terakhir termasuk pesan baru; jawaban AI tidak ikut di-embed. | unit (embedder di-stub) |

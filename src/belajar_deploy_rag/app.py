@@ -3,7 +3,7 @@ import secrets
 import tempfile
 from pathlib import Path
 
-from flask import Flask, flash, g, redirect, render_template, request, url_for
+from flask import Flask, flash, g, jsonify, redirect, render_template, request, url_for
 from openai import OpenAIError
 from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.utils import secure_filename
@@ -43,6 +43,8 @@ def create_app(test_config=None):
             "index.html",
             documents=helpers.list_documents(get_db()),
             max_upload_mb=MAX_UPLOAD_MB,
+            max_history=helpers.MAX_HISTORY_MESSAGES,
+            max_message_chars=helpers.MAX_MESSAGE_CHARS,
             llm_model=providers.llm_model,
             embedding_model=providers.embedding_model,
             **context,
@@ -87,22 +89,27 @@ def create_app(test_config=None):
             flash(f"Berhasil di-index: {filename} ({result['chunks']} chunk).", "success")
         return redirect(url_for("index"))
 
-    @app.post("/ask")
-    def ask():
-        question = request.form.get("question", "")
+    @app.post("/chat")
+    def chat():
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify(error="Body harus JSON."), 400
         try:
-            result = helpers.ask_rag(
-                get_db(), providers, question, min_score=app.config["MIN_SCORE"]
+            result = helpers.chat_rag(
+                get_db(),
+                providers,
+                payload.get("message"),
+                payload.get("history"),
+                min_score=app.config["MIN_SCORE"],
             )
         except ValueError as exc:
-            return render_index(question=question, error=str(exc)), 400
+            return jsonify(error=str(exc)), 400
         except OpenAIError as exc:
             app.logger.warning("Panggilan model gagal: %s", type(exc).__name__)
-            return render_index(
-                question=question,
-                error="Gagal menghubungi model embedding atau LLM. Cek Ollama, API key, dan koneksi.",
+            return jsonify(
+                error="Gagal menghubungi model embedding atau LLM. Cek Ollama, API key, dan koneksi."
             ), 502
-        return render_index(question=question, result=result)
+        return jsonify(result)
 
     @app.errorhandler(RequestEntityTooLarge)
     def too_large(_exc):
