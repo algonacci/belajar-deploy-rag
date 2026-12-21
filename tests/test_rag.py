@@ -37,6 +37,7 @@ class FakeClient:
 
     def _respond(self, model, messages):
         self.llm_calls += 1
+        self.last_prompt = messages[-1]["content"]
         message = SimpleNamespace(content="jawaban")
         return SimpleNamespace(choices=[SimpleNamespace(message=message)])
 
@@ -174,6 +175,28 @@ def test_rag005_blank_question_calls_no_api(conn, question):
     with pytest.raises(ValueError):
         helpers.ask_rag(conn, client, question)
     assert client.embedding_calls == 0 and client.llm_calls == 0
+
+
+def test_rag008_low_scores_answer_no_info_without_llm(conn):
+    insert_chunk(conn, "dokumen wifi", unit(0.0, 1.0))
+    client = FakeClient(vector_for=lambda _t: unit(1.0, 0.2))
+
+    result = helpers.ask_rag(conn, client, "ayam KFC", min_score=0.45)
+
+    assert result == {"answer": helpers.NO_INFO_ANSWER, "sources": []}
+    assert client.llm_calls == 0
+
+
+def test_rag008_only_chunks_above_threshold_reach_llm(conn):
+    insert_chunk(conn, "relevan", unit(1.0, 0.0))
+    insert_chunk(conn, "jauh", unit(0.0, 1.0))
+    client = FakeClient(vector_for=lambda _t: unit(1.0, 0.2))
+
+    result = helpers.ask_rag(conn, client, "q", min_score=0.45)
+
+    assert [s["content"] for s in result["sources"]] == ["relevan"]
+    assert "relevan" in client.last_prompt and "jauh" not in client.last_prompt
+    assert client.llm_calls == 1
 
 
 @pytest.fixture

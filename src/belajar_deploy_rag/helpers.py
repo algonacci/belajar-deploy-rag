@@ -10,6 +10,13 @@ from pypdf import PdfReader
 
 DEFAULT_EMBEDDING_BASE_URL = "http://localhost:11434/v1"
 EMBED_BATCH_SIZE = 16
+DEFAULT_MIN_SCORE = 0.45
+NO_INFO_ANSWER = "Saya tidak memiliki informasi tentang itu."
+# Qwen3-Embedding expects an instruction on queries only; documents are embedded as-is.
+QUERY_INSTRUCTION = (
+    "Instruct: Given a question, retrieve passages from the documents "
+    "that answer the question\nQuery: "
+)
 ALLOWED_EXTENSIONS = {"pdf", "txt", "md"}
 
 SCHEMA = """
@@ -218,7 +225,7 @@ def retrieve(conn, providers, query, top_k=5):
     if not rows:
         return []
 
-    query_vector = generate_embeddings(providers, [query], stored_dim(conn))[0]
+    query_vector = generate_embeddings(providers, [QUERY_INSTRUCTION + query], stored_dim(conn))[0]
     vectors = np.vstack([np.frombuffer(row[3], dtype=np.float32) for row in rows])
     scores = cosine_similarity(query_vector, vectors)
 
@@ -246,7 +253,7 @@ def build_prompt(question, docs):
 Rules:
 1. Gunakan informasi dari context.
 2. Jangan mengarang informasi.
-3. Jika informasi tidak ditemukan, katakan bahwa informasi tidak tersedia dalam dokumen.
+3. Jika informasi tidak ada di context, jawab persis: "{NO_INFO_ANSWER}"
 4. Sertakan nama source jika relevan.
 5. Jawab menggunakan Bahasa Indonesia.
 
@@ -258,7 +265,7 @@ QUESTION:
 """
 
 
-def ask_rag(conn, providers, question, top_k=5):
+def ask_rag(conn, providers, question, top_k=5, min_score=DEFAULT_MIN_SCORE):
     question = (question or "").strip()
     if not question:
         raise ValueError("Pertanyaan tidak boleh kosong.")
@@ -266,9 +273,12 @@ def ask_rag(conn, providers, question, top_k=5):
     if count_chunks(conn) == 0:
         return {"answer": "Belum ada dokumen yang di-index.", "sources": []}
 
-    docs = retrieve(conn, providers, question, top_k=top_k)
+    docs = [
+        doc for doc in retrieve(conn, providers, question, top_k=top_k)
+        if doc["score"] >= min_score
+    ]
     if not docs:
-        return {"answer": "Tidak ada potongan dokumen yang relevan.", "sources": []}
+        return {"answer": NO_INFO_ANSWER, "sources": []}
 
     # Chat Completions, not Responses: OpenAI-compatible gateways often only serve this one.
     response = providers.llm.chat.completions.create(

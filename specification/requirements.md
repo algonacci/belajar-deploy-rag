@@ -36,13 +36,14 @@ Jinja.
 | Upload file > 10 MB | Error "file terlalu besar", tidak ada yang disimpan |
 | Upload PDF hasil scan tanpa teks | Error "tidak ada teks", tidak ada yang disimpan |
 | Tanya saat belum ada dokumen | "Belum ada dokumen yang di-index.", LLM tidak dipanggil |
+| Tanya hal di luar dokumen ("ayam KFC") | "Saya tidak memiliki informasi tentang itu.", tanpa sumber, LLM tidak dipanggil |
 | Tanya "Apa skill cloud Eric?" | Jawaban berbahasa Indonesia + sumber dengan skor 0..1, diurutkan menurun |
 | Pertanyaan kosong | Pesan validasi, tidak ada panggilan API |
 | `LLM_API_KEY`, `LLM_MODEL_NAME`, atau `EMBEDDING_MODEL_NAME` tidak di-set | App gagal start dengan pesan jelas |
 | Model embedding diganti setelah ada dokumen ter-index | Upload dan tanya ditolak dengan pesan "dimensi embedding" |
 
 ## Aturan
-RAG-001 s/d RAG-007 di `invariants.md`.
+RAG-001 s/d RAG-008 di `invariants.md`.
 
 ## Keputusan
 - Deploy: lokal dulu (`flask run` / `uv run belajar-deploy-rag`). Target deploy
@@ -55,6 +56,10 @@ RAG-001 s/d RAG-007 di `invariants.md`.
   (default `http://localhost:11434/v1`) dan `EMBEDDING_MODEL_NAME` (wajib, saat
   ini `qwen3-embedding:8b`, 4096 dimensi).
 - Nama env tidak memakai prefix `OPENAI_`.
+- Ambang relevansi `RAG_MIN_SCORE` default 0.45, dengan instruksi query Qwen3
+  (`Instruct: ... Query:`). Dikalibrasi 21 Des 2026 di 2 dokumen: query relevan
+  0.505-0.726, query acak 0.297-0.404. Perlu dikalibrasi ulang kalau model
+  embedding diganti.
 - Batas upload: 10 MB; lebih dari itu ditolak dengan pesan error.
 - Output `intro_rag.ipynb` dikosongkan (kodenya tetap) karena repo publik.
 

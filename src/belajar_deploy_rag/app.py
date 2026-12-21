@@ -19,6 +19,7 @@ def create_app(test_config=None):
         SECRET_KEY=os.environ.get("FLASK_SECRET_KEY") or secrets.token_hex(32),
         MAX_CONTENT_LENGTH=MAX_UPLOAD_MB * 1024 * 1024,
         DB_PATH=os.environ.get("DB_PATH") or str(Path("data") / "rag.db"),
+        MIN_SCORE=float(os.environ.get("RAG_MIN_SCORE") or helpers.DEFAULT_MIN_SCORE),
         PROVIDERS=None,
     )
     if test_config:
@@ -90,7 +91,9 @@ def create_app(test_config=None):
     def ask():
         question = request.form.get("question", "")
         try:
-            result = helpers.ask_rag(get_db(), providers, question)
+            result = helpers.ask_rag(
+                get_db(), providers, question, min_score=app.config["MIN_SCORE"]
+            )
         except ValueError as exc:
             return render_index(question=question, error=str(exc)), 400
         except OpenAIError as exc:
