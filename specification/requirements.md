@@ -18,7 +18,7 @@ deploy, jadi app-nya dibuat sederhana dan mudah dibaca.
 ## Aktor dan alur
 1. User membuka `/`: form upload, daftar dokumen ter-index, dan form tanya.
 2. User mengunggah file, lalu server memuat, memotong (1000 kata, overlap 200),
-   membuat embedding, dan menyimpannya ke SQLite. Hasilnya tampil sebagai pesan
+   membuat embedding lewat Ollama lokal, dan menyimpannya ke SQLite. Hasilnya tampil sebagai pesan
    berhasil, dokumen sudah ada, atau error.
 3. User mengirim pertanyaan, lalu server mengambil top-5 chunk dengan cosine
    similarity, memanggil LLM, dan merender jawaban beserta daftar sumber
@@ -38,7 +38,8 @@ Jinja.
 | Tanya saat belum ada dokumen | "Belum ada dokumen yang di-index.", LLM tidak dipanggil |
 | Tanya "Apa skill cloud Eric?" | Jawaban berbahasa Indonesia + sumber dengan skor 0..1, diurutkan menurun |
 | Pertanyaan kosong | Pesan validasi, tidak ada panggilan API |
-| `OPENAI_API_KEY` tidak di-set | App gagal start dengan pesan jelas |
+| `LLM_API_KEY`, `LLM_MODEL_NAME`, atau `EMBEDDING_MODEL_NAME` tidak di-set | App gagal start dengan pesan jelas |
+| Model embedding diganti setelah ada dokumen ter-index | Upload dan tanya ditolak dengan pesan "dimensi embedding" |
 
 ## Aturan
 RAG-001 s/d RAG-007 di `invariants.md`.
@@ -46,8 +47,14 @@ RAG-001 s/d RAG-007 di `invariants.md`.
 ## Keputusan
 - Deploy: lokal dulu (`flask run` / `uv run belajar-deploy-rag`). Target deploy
   diputuskan belakangan; Dockerfile dan gunicorn di luar scope pekerjaan ini.
-- Provider: OpenAI (`text-embedding-3-small`, `gpt-4.1-mini`) seperti notebook,
-  dengan `OPENAI_BASE_URL` opsional untuk gateway OpenAI-compatible.
+- Jawaban: API OpenAI-compatible (Chat Completions) lewat `LLM_API_KEY`,
+  `LLM_BASE_URL` (opsional), dan `LLM_MODEL_NAME` (wajib, saat ini
+  `orvix/deepseek-v4.1-flash`). Gateway Orvix tidak punya Responses API dan
+  endpoint embeddings.
+- Embedding: Ollama lokal lewat endpoint OpenAI-compatible, `EMBEDDING_BASE_URL`
+  (default `http://localhost:11434/v1`) dan `EMBEDDING_MODEL_NAME` (wajib, saat
+  ini `qwen3-embedding:8b`, 4096 dimensi).
+- Nama env tidak memakai prefix `OPENAI_`.
 - Batas upload: 10 MB; lebih dari itu ditolak dengan pesan error.
 - Output `intro_rag.ipynb` dikosongkan (kodenya tetap) karena repo publik.
 

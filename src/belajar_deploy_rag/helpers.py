@@ -1,16 +1,15 @@
 import hashlib
 import os
 import sqlite3
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 from openai import OpenAI
 from pypdf import PdfReader
 
-EMBEDDING_MODEL = "text-embedding-3-small"
-LLM_MODEL = "gpt-4.1-mini"
-EMBEDDING_DIM = 1536
-EMBED_BATCH_SIZE = 100
+DEFAULT_EMBEDDING_BASE_URL = "http://localhost:11434/v1"
+EMBED_BATCH_SIZE = 16
 ALLOWED_EXTENSIONS = {"pdf", "txt", "md"}
 
 SCHEMA = """
@@ -39,13 +38,35 @@ class IngestError(ValueError):
     pass
 
 
-def make_client():
-    api_key = os.environ.get("OPENAI_API_KEY")
-    if not api_key:
-        raise RuntimeError(
-            "OPENAI_API_KEY belum di-set. Isi di file .env atau environment."
-        )
-    return OpenAI(api_key=api_key, base_url=os.environ.get("OPENAI_BASE_URL") or None)
+@dataclass
+class Providers:
+    llm: OpenAI
+    llm_model: str
+    embedder: OpenAI
+    embedding_model: str
+
+
+def required_env(name):
+    value = os.environ.get(name)
+    if not value:
+        raise RuntimeError(f"{name} belum di-set. Isi di file .env atau environment.")
+    return value
+
+
+def make_providers():
+    return Providers(
+        llm=OpenAI(
+            api_key=required_env("LLM_API_KEY"),
+            base_url=os.environ.get("LLM_BASE_URL") or None,
+        ),
+        llm_model=required_env("LLM_MODEL_NAME"),
+        embedder=OpenAI(
+            # Ollama ignores the key, but the OpenAI client refuses to start without one.
+            api_key=os.environ.get("EMBEDDING_API_KEY") or "ollama",
+            base_url=os.environ.get("EMBEDDING_BASE_URL") or DEFAULT_EMBEDDING_BASE_URL,
+        ),
+        embedding_model=required_env("EMBEDDING_MODEL_NAME"),
+    )
 
 
 def connect(db_path):
@@ -92,26 +113,35 @@ def chunk_text(text, chunk_size=1000, overlap=200):
     return chunks
 
 
-def generate_embeddings(client, texts):
-    response = client.embeddings.create(model=EMBEDDING_MODEL, input=texts)
+def stored_dim(conn):
+    row = conn.execute("SELECT length(embedding) FROM chunks LIMIT 1").fetchone()
+    return row[0] // np.dtype(np.float32).itemsize if row else None
+
+
+def generate_embeddings(providers, texts, expected_dim=None):
+    response = providers.embedder.embeddings.create(
+        model=providers.embedding_model, input=texts
+    )
     vectors = [np.array(item.embedding, dtype=np.float32) for item in response.data]
 
     if len(vectors) != len(texts):
-        raise IngestError("Jumlah embedding tidak sama dengan jumlah chunk.")
+        raise IngestError("Jumlah embedding tidak sama dengan jumlah teks.")
 
+    dim = expected_dim or (len(vectors[0]) if vectors else None)
     for vector in vectors:
+        if vector.ndim != 1 or len(vector) != dim:
+            raise IngestError(
+                f"Dimensi embedding {len(vector)} tidak sama dengan {dim} yang sudah tersimpan. "
+                "Model embedding berganti? Hapus database lalu index ulang."
+            )
         # A zero or NaN vector makes cosine similarity NaN, which argsort ranks first.
-        if (
-            vector.shape != (EMBEDDING_DIM,)
-            or not np.all(np.isfinite(vector))
-            or not np.any(vector)
-        ):
-            raise IngestError("Embedding dari API tidak valid (dimensi salah, NaN, atau nol).")
+        if not np.all(np.isfinite(vector)) or not np.any(vector):
+            raise IngestError("Embedding tidak valid (berisi NaN atau nol semua).")
 
     return vectors
 
 
-def ingest_document(conn, client, file_path, filename):
+def ingest_document(conn, providers, file_path, filename):
     text = load_document(file_path)
     if not text.strip():
         raise IngestError("Tidak ada teks yang bisa dibaca dari file ini.")
@@ -126,9 +156,12 @@ def ingest_document(conn, client, file_path, filename):
 
     chunks = chunk_text(text)
 
+    dim = stored_dim(conn)
     vectors = []
     for start in range(0, len(chunks), EMBED_BATCH_SIZE):
-        vectors.extend(generate_embeddings(client, chunks[start:start + EMBED_BATCH_SIZE]))
+        batch = generate_embeddings(providers, chunks[start:start + EMBED_BATCH_SIZE], dim)
+        dim = dim or len(batch[0])
+        vectors.extend(batch)
 
     with conn:
         cursor = conn.execute(
@@ -174,7 +207,7 @@ def cosine_similarity(query_vector, vectors):
         return np.dot(vectors, query_vector) / (vector_norms * query_norm)
 
 
-def retrieve(conn, client, query, top_k=5):
+def retrieve(conn, providers, query, top_k=5):
     rows = conn.execute(
         """
         SELECT chunks.id, documents.filename, chunks.content, chunks.embedding
@@ -185,7 +218,7 @@ def retrieve(conn, client, query, top_k=5):
     if not rows:
         return []
 
-    query_vector = generate_embeddings(client, [query])[0]
+    query_vector = generate_embeddings(providers, [query], stored_dim(conn))[0]
     vectors = np.vstack([np.frombuffer(row[3], dtype=np.float32) for row in rows])
     scores = cosine_similarity(query_vector, vectors)
 
@@ -225,7 +258,7 @@ QUESTION:
 """
 
 
-def ask_rag(conn, client, question, top_k=5):
+def ask_rag(conn, providers, question, top_k=5):
     question = (question or "").strip()
     if not question:
         raise ValueError("Pertanyaan tidak boleh kosong.")
@@ -233,13 +266,16 @@ def ask_rag(conn, client, question, top_k=5):
     if count_chunks(conn) == 0:
         return {"answer": "Belum ada dokumen yang di-index.", "sources": []}
 
-    docs = retrieve(conn, client, question, top_k=top_k)
+    docs = retrieve(conn, providers, question, top_k=top_k)
     if not docs:
         return {"answer": "Tidak ada potongan dokumen yang relevan.", "sources": []}
 
-    response = client.responses.create(
-        model=LLM_MODEL,
-        instructions=SYSTEM_INSTRUCTIONS,
-        input=build_prompt(question, docs),
+    # Chat Completions, not Responses: OpenAI-compatible gateways often only serve this one.
+    response = providers.llm.chat.completions.create(
+        model=providers.llm_model,
+        messages=[
+            {"role": "system", "content": SYSTEM_INSTRUCTIONS},
+            {"role": "user", "content": build_prompt(question, docs)},
+        ],
     )
-    return {"answer": response.output_text, "sources": docs}
+    return {"answer": response.choices[0].message.content or "", "sources": docs}

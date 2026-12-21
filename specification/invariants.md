@@ -4,7 +4,7 @@
 |---|---|---|
 | RAG-001 | Dokumen dengan sha256 teks yang sama hanya di-index sekali. | unit (SQLite tmp) |
 | RAG-002 | Ingest bersifat atomik: kalau embedding gagal, tidak ada baris `documents` atau `chunks` yang tertinggal. | unit (embedding di-stub agar gagal) |
-| RAG-003 | Setiap chunk yang tersimpan punya embedding berdimensi 1536 dan bebas NaN; skor NaN tidak pernah tampil atau ikut di top-k. | unit (vektor nol / NaN) |
+| RAG-003 | Semua embedding di DB berdimensi sama (dimensi dari dokumen pertama), bebas NaN, dan tidak nol; skor NaN tidak pernah tampil atau ikut di top-k; embedding query dengan dimensi berbeda ditolak. | unit (vektor nol / NaN / dimensi lain) |
 | RAG-004 | Hasil retrieval terurut menurun berdasarkan skor, berisi paling banyak top_k item, dan skor tiap item sesuai dengan chunk-nya (bukan tertukar). | unit (vektor buatan) |
 | RAG-005 | Tanpa dokumen ter-index atau dengan pertanyaan kosong, LLM tidak dipanggil. | unit (client di-stub) |
 | RAG-006 | Hanya ekstensi pdf, txt, dan md yang diterima; nama file disanitasi sebelum disimpan. | unit |

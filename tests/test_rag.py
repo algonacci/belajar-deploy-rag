@@ -7,7 +7,7 @@ import pytest
 from belajar_deploy_rag import helpers
 from belajar_deploy_rag.app import create_app
 
-DIM = helpers.EMBEDDING_DIM
+DIM = 8
 
 
 def unit(*values):
@@ -23,7 +23,9 @@ class FakeClient:
         self.embedding_calls = 0
         self.llm_calls = 0
         self.embeddings = SimpleNamespace(create=self._embed)
-        self.responses = SimpleNamespace(create=self._respond)
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._respond))
+        self.llm = self.embedder = self
+        self.llm_model, self.embedding_model = "llm-test", "embed-test"
 
     def _embed(self, model, input):
         self.embedding_calls += 1
@@ -33,9 +35,10 @@ class FakeClient:
             data=[SimpleNamespace(embedding=self.vector_for(t).tolist()) for t in input]
         )
 
-    def _respond(self, model, instructions, input):
+    def _respond(self, model, messages):
         self.llm_calls += 1
-        return SimpleNamespace(output_text="jawaban")
+        message = SimpleNamespace(content="jawaban")
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
 
 
 @pytest.fixture
@@ -105,14 +108,26 @@ def test_rag002_failure_in_later_batch_leaves_no_rows(conn, tmp_path, monkeypatc
 
 @pytest.mark.parametrize(
     "bad_vector",
-    [np.zeros(DIM, dtype=np.float32), unit(np.nan, 1.0), np.ones(DIM - 1, dtype=np.float32)],
-    ids=["zero", "nan", "wrong-dim"],
+    [np.zeros(DIM, dtype=np.float32), unit(np.nan, 1.0)],
+    ids=["zero", "nan"],
 )
 def test_rag003_invalid_embedding_is_rejected(conn, tmp_path, bad_vector):
     client = FakeClient(vector_for=lambda _t: bad_vector)
     with pytest.raises(helpers.IngestError):
         helpers.ingest_document(conn, client, write(tmp_path, "a.txt", "teks"), "a.txt")
     assert counts(conn) == (0, 0)
+
+
+def test_rag003_embedding_model_switch_is_rejected(conn, tmp_path):
+    insert_chunk(conn, "lama", unit(1.0))
+    other_dim = FakeClient(vector_for=lambda _t: np.ones(DIM + 4, dtype=np.float32))
+
+    with pytest.raises(helpers.IngestError, match="Dimensi"):
+        helpers.ingest_document(conn, other_dim, write(tmp_path, "a.txt", "baru"), "a.txt")
+    with pytest.raises(helpers.IngestError, match="Dimensi"):
+        helpers.ask_rag(conn, other_dim, "q")
+    assert counts(conn) == (1, 1)
+    assert other_dim.llm_calls == 0
 
 
 def test_rag003_nan_rows_from_old_db_never_ranked(conn):
@@ -165,7 +180,7 @@ def test_rag005_blank_question_calls_no_api(conn, question):
 def web(tmp_path):
     client = FakeClient()
     app = create_app(
-        {"TESTING": True, "DB_PATH": str(tmp_path / "web.db"), "OPENAI_CLIENT": client}
+        {"TESTING": True, "DB_PATH": str(tmp_path / "web.db"), "PROVIDERS": client}
     )
     return app.test_client(), client, tmp_path / "web.db"
 
@@ -205,7 +220,7 @@ def test_upload_over_limit_is_rejected(tmp_path):
         {
             "TESTING": True,
             "DB_PATH": str(tmp_path / "web.db"),
-            "OPENAI_CLIENT": client,
+            "PROVIDERS": client,
             "MAX_CONTENT_LENGTH": 1024,
         }
     )
@@ -216,6 +231,6 @@ def test_upload_over_limit_is_rejected(tmp_path):
 
 
 def test_rag007_missing_api_key_fails_at_startup(monkeypatch, tmp_path):
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    with pytest.raises(RuntimeError, match="OPENAI_API_KEY"):
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="LLM_API_KEY"):
         create_app({"DB_PATH": str(tmp_path / "x.db")})

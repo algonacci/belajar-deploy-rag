@@ -19,12 +19,12 @@ def create_app(test_config=None):
         SECRET_KEY=os.environ.get("FLASK_SECRET_KEY") or secrets.token_hex(32),
         MAX_CONTENT_LENGTH=MAX_UPLOAD_MB * 1024 * 1024,
         DB_PATH=os.environ.get("DB_PATH") or str(Path("data") / "rag.db"),
-        OPENAI_CLIENT=None,
+        PROVIDERS=None,
     )
     if test_config:
         app.config.update(test_config)
 
-    client = app.config["OPENAI_CLIENT"] or helpers.make_client()
+    providers = app.config["PROVIDERS"] or helpers.make_providers()
 
     def get_db():
         if "db" not in g:
@@ -42,6 +42,8 @@ def create_app(test_config=None):
             "index.html",
             documents=helpers.list_documents(get_db()),
             max_upload_mb=MAX_UPLOAD_MB,
+            llm_model=providers.llm_model,
+            embedding_model=providers.embedding_model,
             **context,
         )
 
@@ -69,13 +71,13 @@ def create_app(test_config=None):
             path = Path(tmp) / filename
             file.save(path)
             try:
-                result = helpers.ingest_document(get_db(), client, path, filename)
+                result = helpers.ingest_document(get_db(), providers, path, filename)
             except helpers.IngestError as exc:
                 flash(str(exc), "error")
                 return redirect(url_for("index"))
             except OpenAIError as exc:
                 app.logger.warning("Embedding gagal: %s", type(exc).__name__)
-                flash("Gagal membuat embedding. Cek API key dan koneksi, lalu coba lagi.", "error")
+                flash("Gagal membuat embedding. Pastikan server embedding (Ollama) jalan, lalu coba lagi.", "error")
                 return redirect(url_for("index"))
 
         if result["status"] == "duplicate":
@@ -88,14 +90,14 @@ def create_app(test_config=None):
     def ask():
         question = request.form.get("question", "")
         try:
-            result = helpers.ask_rag(get_db(), client, question)
+            result = helpers.ask_rag(get_db(), providers, question)
         except ValueError as exc:
             return render_index(question=question, error=str(exc)), 400
         except OpenAIError as exc:
-            app.logger.warning("Panggilan OpenAI gagal: %s", type(exc).__name__)
+            app.logger.warning("Panggilan model gagal: %s", type(exc).__name__)
             return render_index(
                 question=question,
-                error="Gagal menghubungi model. Cek API key dan koneksi, lalu coba lagi.",
+                error="Gagal menghubungi model embedding atau LLM. Cek Ollama, API key, dan koneksi.",
             ), 502
         return render_index(question=question, result=result)
 
