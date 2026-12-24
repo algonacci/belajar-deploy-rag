@@ -1,0 +1,42 @@
+services:
+  app:
+    build: .
+    image: belajar-deploy-rag:${IMAGE_TAG:-local}
+    env_file: .env
+    environment:
+      EMBEDDING_BASE_URL: http://ollama:11434/v1
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${HOST_PORT:-8000}:8000"
+    volumes:
+      - rag-data:/app/data
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: 1.0
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  ollama:
+    image: ollama/ollama:0.40.25
+    environment:
+      OLLAMA_KEEP_ALIVE: 30m
+    volumes:
+      - ollama-models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      timeout: 10s
+      start_period: 20s
+    restart: unless-stopped
+    mem_limit: 2g
+    cpus: 2.0
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  rag-data:
+  ollama-models:
